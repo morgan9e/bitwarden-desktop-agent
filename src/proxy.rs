@@ -65,7 +65,11 @@ fn send_ipc(sock: &mut UnixStream, data: &[u8]) {
 }
 
 fn main() {
-    let mut sock = UnixStream::connect(socket_path()).unwrap_or_else(|_| std::process::exit(1));
+    let sock_addr = socket_path();
+    let mut sock = UnixStream::connect(&sock_addr).unwrap_or_else(|e| {
+        eprintln!("bw-proxy: connect {sock_addr}: {e}");
+        std::process::exit(1);
+    });
 
     send_ipc(&mut sock, b"{\"command\":\"connected\"}");
 
