@@ -40,6 +40,15 @@ hkdf = "0.12"
 toml = "0.8"
 bw-proto = { path = "bw-proto" }
 
+[dev-dependencies]
+bw-key = { path = "bw-key" }
+
+[profile.dev.package.scrypt]
+opt-level = 3
+
+[profile.dev.package.salsa20]
+opt-level = 3
+
 [profile.release]
 strip = true
 lto = true
