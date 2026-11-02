@@ -1,5 +1,6 @@
 [workspace]
 members = [".", "adw-askpass", "bw-proto", "bw-key"]
+default-members = [".", "bw-proto", "bw-key"]
 
 [package]
 name = "bw-agent"

@@ -1,4 +1,5 @@
 PREFIX ?= $(HOME)/.local/bin
+UNAME_S := $(shell uname -s)
 SERVER_PREFIX ?= /usr/local/bin
 
 STATIC_TARGET ?= x86_64-unknown-linux-musl
@@ -9,7 +10,10 @@ CARGO_STATIC  := $(shell command -v cargo-zigbuild >/dev/null 2>&1 \
 	&& echo "cargo zigbuild" || echo "cargo build")
 
 all: submodules
-	cargo build --workspace --release
+	cargo build --release
+ifeq ($(UNAME_S),Linux)
+	cargo build --release -p adw-askpass
+endif
 
 submodules:
 	@test -e .git || { echo "not a git checkout — skipping submodules"; exit 0; }; \
@@ -59,7 +63,7 @@ uninstall-nm:
 		-name com.8bit.bitwarden.json -path '*ative*essaging*' -delete 2>/dev/null || true
 
 test: submodules
-	cargo test --workspace
+	cargo test
 
 launchd:
 	mkdir -p $(HOME)/Library/LaunchAgents
