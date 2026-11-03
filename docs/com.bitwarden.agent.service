@@ -4,7 +4,7 @@ After=graphical-session.target
 
 [Service]
 Type=simple
-ExecStart=%h/.local/bin/bw-agent
+ExecStart=%h/.local/bin/bw-agent --repair-manifests
 Restart=on-failure
 RestartSec=5
 
@@ -12,6 +12,12 @@ NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
 ReadWritePaths=%S/bw-agent
+ReadWritePaths=-%h/.config/google-chrome/NativeMessagingHosts
+ReadWritePaths=-%h/.config/chromium/NativeMessagingHosts
+ReadWritePaths=-%h/.config/BraveSoftware/Brave-Browser/NativeMessagingHosts
+ReadWritePaths=-%h/.config/microsoft-edge/NativeMessagingHosts
+ReadWritePaths=-%h/.config/vivaldi/NativeMessagingHosts
+ReadWritePaths=-%h/.mozilla/native-messaging-hosts
 MemoryDenyWriteExecute=true
 
 [Install]

@@ -239,6 +239,14 @@ pub fn status() {
         Err(_) => println!("device.toml     : absent"),
     }
     println!("endpoint        : {}", crate::ipc::endpoint());
+    #[cfg(unix)]
+    for (path, target) in crate::nmhost::installed(&crate::nmhost::manifest_dirs()) {
+        println!(
+            "manifest        : {} -> {}",
+            path.display(),
+            target.as_deref().unwrap_or("(unreadable)")
+        );
+    }
 }
 
 fn prompt_new_pin(prompt: &Prompter) -> Result<Zeroizing<String>, String> {

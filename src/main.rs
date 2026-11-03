@@ -9,6 +9,8 @@ mod ipc;
 mod kdf;
 mod log;
 mod net;
+#[cfg(unix)]
+mod nmhost;
 #[cfg(test)]
 mod testutil;
 mod unlock;
@@ -33,6 +35,12 @@ use unlock::Unlocker;
 struct Args {
     #[arg(long, global = true)]
     askpass: Option<String>,
+
+    #[arg(
+        long,
+        help = "Keep the browsers' native-messaging manifests pointed at bw-proxy"
+    )]
+    repair_manifests: bool,
 
     #[command(subcommand)]
     cmd: Option<Cmd>,
@@ -87,11 +95,11 @@ fn main() {
             enroll::remove().unwrap_or_else(|e| log::fatal(&format!("remove failed: {e}")));
         }
         Some(Cmd::Status) => enroll::status(),
-        None => serve(prompt),
+        None => serve(prompt, args.repair_manifests),
     }
 }
 
-fn serve(prompt: askpass::Prompter) {
+fn serve(prompt: askpass::Prompter, repair_manifests: bool) {
     bw_proto::paths::ensure_state_dir()
         .unwrap_or_else(|e| log::fatal(&format!("state directory: {e}")));
 
@@ -102,7 +110,24 @@ fn serve(prompt: askpass::Prompter) {
     }
     log::info(&format!("device {} ({})", device.device_id, device.email));
 
+    if repair_manifests {
+        watch_manifests();
+    }
+
     let bridge = Arc::new(Bridge::new(Unlocker::new(device, prompt)));
     log::info(&format!("listening on {}", ipc::endpoint()));
     ipc::serve(move || Session::new(bridge.clone()));
+}
+
+#[cfg(unix)]
+fn watch_manifests() {
+    match nmhost::proxy_path() {
+        Some(proxy) => nmhost::watch(proxy),
+        None => log::warn("--repair-manifests: no bw-proxy next to bw-agent, not repairing"),
+    }
+}
+
+#[cfg(windows)]
+fn watch_manifests() {
+    log::warn("--repair-manifests is not supported on Windows");
 }
