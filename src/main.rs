@@ -9,6 +9,7 @@ mod ipc;
 mod kdf;
 mod log;
 mod net;
+mod sdkipc;
 #[cfg(test)]
 mod testutil;
 mod unlock;

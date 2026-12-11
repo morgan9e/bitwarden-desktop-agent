@@ -10,7 +10,7 @@ use crate::crypto::{
     enc_string_decrypt_bytes, enc_string_encrypt, enc_string_to_json, json_to_enc_string,
     SymmetricKey,
 };
-use crate::ipc::Handler;
+use crate::ipc::{Handler, Outbox};
 use crate::unlock::{UnlockError, Unlocker};
 
 const KEY_PLACEHOLDER: &str = "__KEY_PLACEHOLDER_00000000_00000000__";
@@ -28,14 +28,14 @@ impl Bridge {
         }
     }
 
-    fn owns_user(&self, user_id: Option<&str>) -> bool {
+    pub(crate) fn owns_user(&self, user_id: Option<&str>) -> bool {
         match user_id {
             Some(id) => self.unlocker.device().owns_user(id),
             None => true,
         }
     }
 
-    fn unseal_key(&self) -> Option<String> {
+    pub(crate) fn unseal_key(&self) -> Option<String> {
         let _guard = self.unlocking.lock().unwrap_or_else(|e| e.into_inner());
         match self.unlocker.unlock() {
             Ok(user_key) => {
@@ -55,7 +55,7 @@ impl Bridge {
         }
     }
 
-    fn verify_user(&self) -> bool {
+    pub(crate) fn verify_user(&self) -> bool {
         match self.unseal_key() {
             Some(mut key_b64) => {
                 key_b64.zeroize();
@@ -70,11 +70,13 @@ pub struct Session {
     bridge: Arc<Bridge>,
     shared: Option<SymmetricKey>,
     pending_key: Option<String>,
+    sdk: crate::sdkipc::Peer,
 }
 
 impl Session {
     pub fn new(bridge: Arc<Bridge>) -> Self {
         Self {
+            sdk: crate::sdkipc::Peer::new(bridge.clone()),
             bridge,
             shared: None,
             pending_key: None,
@@ -246,7 +248,17 @@ impl Session {
 }
 
 impl Handler for Session {
-    fn handle(&mut self, msg: Value) -> Option<Value> {
+    fn handle(&mut self, msg: Value, out: &Outbox) {
+        if crate::sdkipc::is_ipc_message(&msg) {
+            self.sdk.handle(&msg, out);
+        } else if let Some(reply) = self.legacy(msg) {
+            out.send(&reply);
+        }
+    }
+}
+
+impl Session {
+    fn legacy(&mut self, msg: Value) -> Option<Value> {
         let app_id = msg.get("appId")?.as_str()?.to_string();
         let message = msg.get("message")?;
 

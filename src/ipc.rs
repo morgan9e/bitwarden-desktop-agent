@@ -1,13 +1,27 @@
 use std::io::{Read, Write};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::thread;
 
 const MAX_MSG: usize = 1024 * 1024;
 const MAX_CONNS: usize = 16;
 
 pub trait Handler {
-    fn handle(&mut self, msg: serde_json::Value) -> Option<serde_json::Value>;
+    fn handle(&mut self, msg: serde_json::Value, out: &Outbox);
+}
+
+#[derive(Clone)]
+pub struct Outbox(Arc<Mutex<Box<dyn Write + Send>>>);
+
+impl Outbox {
+    pub fn new<W: Write + Send + 'static>(w: W) -> Self {
+        Self(Arc::new(Mutex::new(Box::new(w))))
+    }
+
+    pub fn send(&self, msg: &serde_json::Value) {
+        let mut w = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        send_message(&mut *w, msg);
+    }
 }
 
 #[cfg(unix)]
@@ -18,6 +32,11 @@ mod sys {
     use std::path::PathBuf;
 
     pub type Conn = UnixStream;
+
+    pub fn split(conn: Conn) -> io::Result<(Conn, super::Outbox)> {
+        let writer = conn.try_clone()?;
+        Ok((conn, super::Outbox::new(writer)))
+    }
 
     pub fn endpoint() -> String {
         bw_proto::paths::socket_path().display().to_string()
@@ -129,10 +148,33 @@ mod sys {
 #[cfg(windows)]
 mod sys {
     use std::io;
+    use std::sync::Arc;
 
     use crate::winpipe;
 
-    pub type Conn = std::fs::File;
+    pub type Conn = winpipe::Pipe;
+
+    pub struct Half(Arc<winpipe::Pipe>);
+
+    impl io::Read for Half {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            (&*self.0).read(buf)
+        }
+    }
+
+    impl io::Write for Half {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            (&*self.0).write(buf)
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    pub fn split(conn: Conn) -> io::Result<(Half, super::Outbox)> {
+        let pipe = Arc::new(conn);
+        Ok((Half(pipe.clone()), super::Outbox::new(Half(pipe))))
+    }
 
     pub fn endpoint() -> String {
         bw_proto::paths::pipe_name()
@@ -197,7 +239,7 @@ where
     let new_session = Arc::new(new_session);
 
     loop {
-        let mut conn = match listener.accept() {
+        let conn = match listener.accept() {
             Ok(Some(c)) => c,
             Ok(None) => continue,
             Err(e) => {
@@ -215,32 +257,36 @@ where
         let live = live.clone();
         let new_session = new_session.clone();
         thread::spawn(move || {
-            crate::log::info("client connected");
-            let mut session = new_session();
-            handle_conn(&mut conn, &mut session);
-            crate::log::info("client disconnected");
+            match sys::split(conn) {
+                Ok((mut reader, out)) => {
+                    crate::log::info("client connected");
+                    let mut session = new_session();
+                    handle_conn(&mut reader, &out, &mut session);
+                    crate::log::info("client disconnected");
+                }
+                Err(e) => crate::log::error(&format!("connection setup failed: {e}")),
+            }
             live.fetch_sub(1, Ordering::SeqCst);
         });
     }
 }
 
-fn handle_conn<S: Read + Write, H: Handler>(conn: &mut S, session: &mut H) {
+fn handle_conn<R: Read, H: Handler>(reader: &mut R, out: &Outbox, session: &mut H) {
     loop {
-        let msg = match read_message(conn) {
+        let msg = match read_message(reader) {
             Some(m) => m,
             None => break,
         };
 
-        if msg.get("command").is_some() && msg.get("appId").is_none() {
+        if msg.get("command").is_some() && msg.get("appId").is_none() && msg.get("type").is_none()
+        {
             if let Some(cmd) = msg.get("command").and_then(|c| c.as_str()) {
                 crate::log::info(&format!("proxy: {cmd}"));
             }
             continue;
         }
 
-        if let Some(resp) = session.handle(msg) {
-            send_message(conn, &resp);
-        }
+        session.handle(msg, out);
     }
 }
 
@@ -253,8 +299,8 @@ mod tests {
     struct Echo;
 
     impl Handler for Echo {
-        fn handle(&mut self, msg: Value) -> Option<Value> {
-            Some(json!({ "echo": msg }))
+        fn handle(&mut self, msg: Value, out: &Outbox) {
+            out.send(&json!({ "echo": msg }));
         }
     }
 
@@ -284,6 +330,34 @@ mod tests {
             send_message(&mut &pipe, m);
         }
         read_message(&mut &pipe)
+    }
+
+    struct Later;
+
+    impl Handler for Later {
+        fn handle(&mut self, msg: Value, out: &Outbox) {
+            let out = out.clone();
+            thread::spawn(move || {
+                thread::sleep(std::time::Duration::from_millis(200));
+                out.send(&json!({ "later": msg }));
+            });
+        }
+    }
+
+    #[test]
+    fn a_reply_from_another_thread_is_not_held_up_by_the_blocked_reader() {
+        let _state = StateDir::new("ipc-later");
+        thread::spawn(|| serve(|| Later));
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        thread::spawn(move || {
+            tx.send(round_trip(&[json!({"appId": "app", "message": "hi"})])).ok();
+        });
+        let reply = rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("the reply arrived while the agent was waiting to read")
+            .expect("no reply");
+        assert_eq!(reply["later"]["message"], "hi");
     }
 
     #[test]
