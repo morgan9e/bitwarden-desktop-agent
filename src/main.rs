@@ -11,6 +11,7 @@ mod log;
 mod net;
 #[cfg(unix)]
 mod nmhost;
+mod sdkipc;
 #[cfg(test)]
 mod testutil;
 mod unlock;

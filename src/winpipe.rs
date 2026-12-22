@@ -1,4 +1,3 @@
-use std::fs::File;
 use std::io;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle, RawHandle};
 use std::ptr;
@@ -144,7 +143,7 @@ impl Listener {
             lpSecurityDescriptor: self.sd,
             bInheritHandle: 0,
         };
-        let mut open_mode = PIPE_ACCESS_DUPLEX;
+        let mut open_mode = PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED;
         if first {
             open_mode |= FILE_FLAG_FIRST_PIPE_INSTANCE;
         }
@@ -162,22 +161,25 @@ impl Listener {
         })
     }
 
-    pub fn accept(&mut self) -> io::Result<(File, bool)> {
+    pub fn accept(&mut self) -> io::Result<(Pipe, bool)> {
         loop {
-            let pipe = match self.next.take() {
-                Some(p) => p,
-                None => self.instance(false)?,
+            let pipe = Pipe {
+                handle: match self.next.take() {
+                    Some(p) => p,
+                    None => self.instance(false)?,
+                },
             };
-            if unsafe { ConnectNamedPipe(raw(&pipe), ptr::null_mut()) } == 0 {
-                match unsafe { GetLastError() } {
-                    ERROR_PIPE_CONNECTED => {}
-                    ERROR_NO_DATA => continue,
-                    err => return Err(os_error(err)),
-                }
+            match pipe.overlapped(|h, ov| unsafe { ConnectNamedPipe(h, ov) }) {
+                Ok(_) => {}
+                Err(e) => match e.raw_os_error().map(|c| c as u32) {
+                    Some(ERROR_PIPE_CONNECTED) => {}
+                    Some(ERROR_NO_DATA) => continue,
+                    _ => return Err(e),
+                },
             }
             self.next = self.instance(false).ok();
-            let same_user = peer_is(&pipe, GetNamedPipeClientProcessId, &self.user);
-            return Ok((File::from(pipe), same_user));
+            let same_user = peer_is(&pipe.handle, GetNamedPipeClientProcessId, &self.user);
+            return Ok((pipe, same_user));
         }
     }
 }
